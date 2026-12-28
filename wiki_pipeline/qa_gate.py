@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
-from .code_protector import CodeLockResult, _lock_code_blocks, find_lock_tokens, lock_protected_constructs
+from .code_protector import CodeLockResult, _lock_code_blocks, find_lock_tokens, is_single_heading_line, lock_protected_constructs
 from .ref_manager import REF_TAG_RE, find_tokens
 
 _H2_LINE_RE = re.compile(r"(?m)^==[^=\n].*?==\s*$")
@@ -308,8 +308,10 @@ def run_qa_gate(
         failures.append(f"Level-2 heading (==) count mismatch: EN={en_h2}, FA={fa_h2}.")
     if en_all_h != fa_all_h:
         failures.append(f"Total heading (==..======) count mismatch: EN={en_all_h}, FA={fa_all_h}.")
-    if re.search(r"</ref>[ \t]*={2,6}", normalized_fa, re.I):
-        failures.append("Heading glued onto the same line after </ref> tag.")
+    for line in normalized_fa.splitlines():
+        if re.search(r"</ref>[ \t]*={2,6}", line, re.I) and not is_single_heading_line(line):
+            failures.append("Heading glued onto the same line after </ref> tag.")
+            break
 
     unrestored = find_tokens(normalized_fa) + find_lock_tokens(normalized_fa)
     if unrestored:

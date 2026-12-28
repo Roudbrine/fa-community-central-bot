@@ -1,10 +1,10 @@
 name: Community Central FA Sync
 
 on:
-  schedule:
-    # Two daily runs after Gemini Free Tier quota reset, spaced from other bots (09:37 & 15:11 UTC)
-    - cron: '37 9 * * *'
-    - cron: '11 15 * * *'
+  # Schedule disabled; triggered externally via Google Apps Script using workflow_dispatch
+  # schedule:
+  #   - cron: '37 9 * * *'
+  #   - cron: '11 15 * * *'
   workflow_dispatch:
     inputs:
       limit:

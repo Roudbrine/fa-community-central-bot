@@ -17,12 +17,11 @@ DEFAULT_STATE_DB_PATH = PROJECT_ROOT / "cc_pipeline_state.db"
 DEFAULT_SOURCE_APIS: tuple[str, ...] = ("https://community.fandom.com/api.php",)
 DEFAULT_TARGET_API = "https://community.fandom.com/fa/api.php"
 DEFAULT_GEMINI_MODEL = "gemini-4-helium"
-# Ordered Series-4 / Helium fallback chain (excludes gemini-4-carbon which has 0 Free Tier quota)
+# Ordered Free-Tier-safe fallback chain (excludes limit: 0 models like gemini-4-carbon & gemini-4-neon)
 SERIES_4_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-helium",
     "gemini-helium",
     "gemini-4-hydrogen",
-    "gemini-4-neon",
 )
 USER_AGENT = "CommunityCentralFaBot/1.0 (MediaWiki Action API)"
 

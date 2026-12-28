@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .code_protector import is_single_heading_line
+
 # Match self-closing <ref .../> first, then paired <ref ...>...</ref>.
 REF_TAG_RE = re.compile(
     r'<ref\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*?/>'
@@ -98,8 +100,13 @@ def restore_references(
         return candidate if candidate in ref_map else match.group(0)
 
     normalized = _LOOSE_REF_TOKEN_RE.sub(_clean_token, text)
-    normalized = re.sub(r"(__REF_\d{3,}__)[ \t]*(={2,6})", r"\1\n\n\2", normalized)
-    normalized = re.sub(r"(__REF_\d{3,}__)[ \t]*((?:File|Image|پرونده)\s*:)", r"\1\n\2", normalized, flags=re.I)
+    fixed_lines: list[str] = []
+    for line in normalized.splitlines(keepends=True):
+        if re.search(r"__REF_\d{3,}__[ \t]*={2,6}", line) and not is_single_heading_line(line.rstrip("\r\n")):
+            line = re.sub(r"(__REF_\d{3,}__)[ \t]*(={2,6})", r"\1\n\n\2", line)
+        line = re.sub(r"(__REF_\d{3,}__)[ \t]*((?:File|Image|پرونده)\s*:)", r"\1\n\2", line, flags=re.I)
+        fixed_lines.append(line)
+    normalized = "".join(fixed_lines)
 
     present_tokens = set(find_tokens(normalized))
     missing_tokens = [tok for tok in ref_map if tok not in present_tokens]

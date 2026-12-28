@@ -79,6 +79,36 @@ _LOOSE_TOKEN_RE = re.compile(
     r"(?:\*{1,2}[ \t]*)?__\s*(CODE|MAGIC|TPLPARAM|URL|IW)[_\s-]*(\d{3,})\s*__(?:[ \t]*\*{1,2})?"
 )
 
+_SINGLE_HEADING_LINE_RE = re.compile(r"^[ \t]*(={2,6})(?:(?!={2,6}).)+\1[ \t]*$")
+_GLUED_TOKEN_HEADING_RE = re.compile(
+    r"__(?:REF|CODE|MAGIC|TPLPARAM|URL|IW)_\d{3,}__[ \t]*={2,6}"
+)
+_GLUED_TOKEN_FILE_RE = re.compile(
+    r"__(?:REF|CODE|MAGIC|TPLPARAM|URL|IW)_\d{3,}__[ \t]*(?:File|Image|پرونده)\s*:",
+    re.I,
+)
+
+
+def is_single_heading_line(line: str) -> bool:
+    """Return True if line is a single well-formed MediaWiki heading (e.g. '==__CODE_001__==')."""
+    return bool(_SINGLE_HEADING_LINE_RE.fullmatch(line))
+
+
+def find_glued_token_lines(text: str) -> list[str]:
+    """Return lines where a locked token is glued before a new heading or gallery File: entry.
+
+    Valid headings containing locked tokens (e.g. '==__CODE_001__==' or '=== __CODE_001__ ===')
+    are allowed and NOT flagged.
+    """
+    bad_lines: list[str] = []
+    for line in text.splitlines():
+        if _GLUED_TOKEN_FILE_RE.search(line):
+            bad_lines.append(line.strip())
+            continue
+        if _GLUED_TOKEN_HEADING_RE.search(line) and not is_single_heading_line(line):
+            bad_lines.append(line.strip())
+    return bad_lines
+
 
 @dataclass(slots=True)
 class CodeLockResult:
