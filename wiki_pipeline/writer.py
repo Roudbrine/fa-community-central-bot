@@ -406,6 +406,12 @@ def _format_short_api_error(exc: Exception, max_len: int = 140) -> str:
     else:
         raw_msg = re.sub(r"\s+", " ", str(exc)).strip()
         out = f"{name}: {raw_msg}" if raw_msg else name
+    out = re.sub(
+        r"AIza[0-9A-Za-z_-]{10,}|([?&](?:key|api_key|token|lgpassword)=)[^&\s\"']+",
+        lambda m: f"{m.group(1)}***" if m.group(1) else "AIza***",
+        out,
+        flags=re.I,
+    )
     if len(out) > max_len:
         return out[: max_len - 3].rstrip() + "..."
     return out
@@ -569,7 +575,8 @@ class GeminiSectionWriter:
                         self.client = self._new_client()
                     time.sleep(wait)
 
-        raise RuntimeError(f"Gemini call failed after retries across {models_to_try}: {last_exc}")
+        err_summary = _format_short_api_error(last_exc) if last_exc is not None else "unknown error"
+        raise RuntimeError(f"Gemini call failed after retries across {models_to_try}: {err_summary}")
 
     def translate_page_title(self, en_title: str, namespace: int = 0) -> str:
         """Translate an English Community Central page title into natural Persian with the proper namespace."""
