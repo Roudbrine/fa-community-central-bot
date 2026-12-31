@@ -11,7 +11,7 @@ from .cli import run_single_page
 from .config import DEFAULT_GEMINI_MODEL, PipelineConfig
 from .discovery import sync_discovery_queue
 from .publisher import PipelineStateStore, WikiPublisher
-from .writer import GeminiSectionWriter, _is_daily_quota_error
+from .writer import GeminiSectionWriter, _format_short_api_error, _is_daily_quota_error
 
 
 def _slugify(title: str) -> str:
@@ -112,7 +112,8 @@ def run_batch(
                 batch_published += 1
                 print(f"  [BATCH ITEM DONE] {en_title} ({elapsed:.1f}s)", flush=True)
         except Exception as exc:
-            msg = f"{en_title}: {type(exc).__name__}: {exc}"
+            err_short = _format_short_api_error(exc)
+            msg = f"{en_title}: {err_short}"
             batch_errors.append(msg)
             store.mark_status(
                 en_title=en_title,
@@ -123,7 +124,7 @@ def run_batch(
             )
             print(f"  [ERROR] {msg}", flush=True)
             if _is_daily_quota_error(exc) or (
-                "429" in msg and "resource_exhausted" in msg.lower() and "quota" in msg.lower()
+                "429" in str(exc) and "resource_exhausted" in str(exc).lower() and "quota" in str(exc).lower()
             ):
                 print("  [BATCH STOPPED] Gemini daily quota exhausted; saving DB and exiting cleanly (0).", flush=True)
                 break

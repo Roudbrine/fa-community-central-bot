@@ -16,10 +16,22 @@ from wiki_pipeline.code_protector import (
     lock_protected_constructs,
     restore_protected_constructs,
 )
-from wiki_pipeline.config import PROJECT_ROOT, SERIES_4_FALLBACK_MODELS
+from wiki_pipeline.config import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_TIMEOUT_MS,
+    MIN_GEMINI_TIMEOUT_MS,
+    PROJECT_ROOT,
+    SERIES_4_FALLBACK_MODELS,
+    PipelineConfig,
+    validate_gemini_4_plus_model,
+)
 from wiki_pipeline.qa_gate import run_qa_gate
 from wiki_pipeline.ref_manager import lock_references, restore_references
-from wiki_pipeline.writer import GeminiSectionWriter, _format_short_api_error
+from wiki_pipeline.writer import (
+    GeminiSectionWriter,
+    _format_short_api_error,
+    split_into_sections,
+)
 
 
 class _DummyResponse:
@@ -104,29 +116,59 @@ class HeadingTokenValidationTests(unittest.TestCase):
 
 
 class FallbackAndRetryTests(unittest.TestCase):
-    """Verify Free-Tier fallback chain excludes limit-0 models and skips/falls back rapidly."""
+    """Verify Gemini 4+ enforcement, exhausted-model tracking, 503/504 backoff, and smart chunking."""
 
-    def test_default_fallback_chain_excludes_limit_zero_models(self) -> None:
+    def test_default_fallback_chain_and_gemini4_policy(self) -> None:
+        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-4-helium")
+        self.assertNotIn("gemini-helium", SERIES_4_FALLBACK_MODELS)
         self.assertNotIn("gemini-4-neon", SERIES_4_FALLBACK_MODELS)
         self.assertNotIn("gemini-4-carbon", SERIES_4_FALLBACK_MODELS)
-        self.assertEqual(
-            SERIES_4_FALLBACK_MODELS,
-            ("gemini-4-helium", "gemini-helium", "gemini-4-hydrogen"),
-        )
+        self.assertEqual(SERIES_4_FALLBACK_MODELS, ("gemini-4-helium", "gemini-4-hydrogen"))
 
-    def test_limit_zero_model_skipped_immediately_without_retries(self) -> None:
+        for bad in (
+            "",
+            "gemini-helium",
+            "gemini-2.5-flash",
+            "gemini-3-pro",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-4-flash",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject model: {bad!r}"):
+                validate_gemini_4_plus_model(bad)
+            with self.assertRaises(ValueError):
+                PipelineConfig(model=bad)
+            with self.assertRaises(ValueError):
+                GeminiSectionWriter(api_key="test-key", model=bad)
+
+        with self.assertRaises(ValueError):
+            GeminiSectionWriter(
+                api_key="test-key",
+                model="gemini-4-helium",
+                fallback_models=("gemini-4-helium", "gemini-3.5-flash-lite"),
+            )
+
+        for good in ("gemini-4-helium", "gemini-4-hydrogen", "models/gemini-4-helium", "gemini-5-pro"):
+            self.assertTrue(validate_gemini_4_plus_model(good).startswith("gemini-"))
+
+        self.assertGreaterEqual(DEFAULT_GEMINI_TIMEOUT_MS, 180_000)
+        self.assertEqual(MIN_GEMINI_TIMEOUT_MS, 180_000)
+        w = GeminiSectionWriter(api_key="test-key", request_timeout_ms=60_000)
+        self.assertGreaterEqual(w.request_timeout_ms, 180_000)
+
+    def test_limit_zero_and_429_exhausted_models_skipped_without_looping(self) -> None:
         writer = GeminiSectionWriter(
             api_key="test-key",
-            model="gemini-4-neon",
+            model="gemini-4-helium",
             delay_seconds=0.0,
             max_retries=5,
-            fallback_models=("gemini-4-neon", "gemini-helium"),
+            fallback_models=("gemini-4-helium", "gemini-4-hydrogen"),
         )
         calls: list[str] = []
 
         def fake_generate_content(*, model: str, contents: str, config: object) -> _DummyResponse:
             calls.append(model)
-            if model == "gemini-4-neon":
+            if model == "gemini-4-helium":
                 raise genai_errors.ClientError(
                     429,
                     {
@@ -148,19 +190,36 @@ class FallbackAndRetryTests(unittest.TestCase):
 
         self.assertEqual(out1, "ترجمه سالم")
         self.assertEqual(out2, "ترجمه سالم")
-        # gemini-4-neon called only once total (skipped immediately on limit: 0 and excluded on 2nd call)
-        self.assertEqual(calls, ["gemini-4-neon", "gemini-helium", "gemini-helium"])
+        # Exhausted model never re-tried on subsequent call
+        self.assertEqual(calls, ["gemini-4-helium", "gemini-4-hydrogen", "gemini-4-hydrogen"])
         self.assertIn("limit: 0", buf.getvalue())
 
-    def test_server_error_caps_retries_prints_http_code_and_deprioritizes(self) -> None:
+        # When BOTH models exhaust daily quota, stop cleanly without looping back
+        def exhaust_remaining(*, model: str, contents: str, config: object) -> _DummyResponse:
+            calls.append(model)
+            raise genai_errors.ClientError(
+                429,
+                {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "exceeded your current quota"}},
+            )
+
+        writer.client.models.generate_content = exhaust_remaining  # type: ignore[method-assign]
+        with self.assertRaises(genai_errors.ClientError), redirect_stdout(io.StringIO()):
+            writer._call_model("prompt 3")
+        count_before = len(calls)
+        with self.assertRaises(genai_errors.ClientError):
+            writer._call_model("prompt 4")
+        self.assertEqual(len(calls), count_before)
+
+    def test_server_error_progressive_backoff_and_deprioritizes(self) -> None:
         writer = GeminiSectionWriter(
             api_key="test-key",
             model="gemini-4-helium",
             delay_seconds=0.0,
             max_retries=5,
-            fallback_models=("gemini-4-helium", "gemini-helium"),
+            fallback_models=("gemini-4-helium", "gemini-4-hydrogen"),
         )
         calls: list[str] = []
+        sleeps: list[float] = []
 
         def fake_generate_content(*, model: str, contents: str, config: object) -> _DummyResponse:
             calls.append(model)
@@ -180,17 +239,45 @@ class FallbackAndRetryTests(unittest.TestCase):
         writer.client.models.generate_content = fake_generate_content  # type: ignore[method-assign]
 
         buf = io.StringIO()
-        with patch("wiki_pipeline.writer.time.sleep", return_value=None), redirect_stdout(buf):
+        with (
+            patch("wiki_pipeline.writer.time.sleep", side_effect=lambda s: sleeps.append(s)),
+            redirect_stdout(buf),
+        ):
             out1 = writer._call_model("prompt 1")
             out2 = writer._call_model("prompt 2")
 
         self.assertEqual(out1, "خروجی سالم")
         self.assertEqual(out2, "خروجی سالم")
-        # Only 2 tries on failing gemini-4-helium (not 5!), then stays on healthy gemini-helium
-        self.assertEqual(calls, ["gemini-4-helium", "gemini-4-helium", "gemini-helium", "gemini-helium"])
+        # 1 initial + 3 progressive retries (15s -> 35s -> 60s) on failing gemini-4-helium, then stays on healthy gemini-4-hydrogen
+        self.assertEqual(
+            calls,
+            ["gemini-4-helium"] * 4 + ["gemini-4-hydrogen", "gemini-4-hydrogen"],
+        )
+        self.assertEqual(len(sleeps), 3)
+        self.assertGreaterEqual(sleeps[0], 15.0)
+        self.assertGreaterEqual(sleeps[1], 35.0)
+        self.assertGreaterEqual(sleeps[2], 60.0)
         logs = buf.getvalue()
         self.assertIn("HTTP 503 UNAVAILABLE", logs)
         self.assertIn("high demand", logs)
+
+    def test_smart_chunking_small_single_call_and_heavy_balanced_split(self) -> None:
+        w = GeminiSectionWriter(api_key="test-key", delay_seconds=0.0)
+
+        small_doc = "Intro prose.\n\n== Usage ==\nShort usage guide.\n\n== Help ==\nMore details."
+        small_plan = [p for p in w.plan_section_requests(small_doc) if p["kind"] == "llm"]
+        self.assertEqual(len(small_plan), 1)
+
+        para = "This is a detailed paragraph about Fandom Community Central documentation and CSS styling rules.\n\n"
+        huge_single_section = "== Configuration ==\n" + (para * 95)
+        self.assertGreater(len(huge_single_section), 8000)
+        parts = split_into_sections(huge_single_section)
+        self.assertGreaterEqual(len(parts), 2)
+        for p in parts:
+            self.assertLessEqual(len(p), 5300)
+
+        heavy_plan = [p for p in w.plan_section_requests(huge_single_section) if p["kind"] == "llm"]
+        self.assertGreaterEqual(len(heavy_plan), 2)
 
     def test_format_short_api_error(self) -> None:
         err = genai_errors.ServerError(
@@ -203,13 +290,18 @@ class FallbackAndRetryTests(unittest.TestCase):
 
 
 class WorkflowConfigTests(unittest.TestCase):
-    """Ensure GitHub Actions cron schedule is disabled while workflow_dispatch remains active."""
+    """Ensure GitHub Actions cron schedule is disabled while workflow_dispatch and Gemini 4+ policy hold."""
 
-    def test_workflow_schedule_disabled(self) -> None:
+    def test_workflow_schedule_disabled_and_gemini4_only(self) -> None:
         yml_path = PROJECT_ROOT / ".github" / "workflows" / "cc_sync.yml"
         content = yml_path.read_text(encoding="utf-8")
         active_lines = [line.strip() for line in content.splitlines() if line.strip() and not line.strip().startswith("#")]
+        joined = "\n".join(active_lines)
         self.assertIn("workflow_dispatch:", active_lines)
+        self.assertIn("gemini-4-helium", joined)
+        self.assertNotIn("gemini-3", joined.lower())
+        self.assertNotIn("flash", joined.lower())
+        self.assertNotIn("gemini-helium", joined)
         self.assertFalse(any(line.startswith("schedule:") or line.startswith("- cron:") for line in active_lines))
 
 
