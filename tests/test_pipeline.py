@@ -290,19 +290,21 @@ class FallbackAndRetryTests(unittest.TestCase):
 
 
 class WorkflowConfigTests(unittest.TestCase):
-    """Ensure GitHub Actions cron schedule is disabled while workflow_dispatch and Gemini 4+ policy hold."""
+    """Ensure GitHub Actions cron schedules, workflow_dispatch, and Gemini 4+ policy hold."""
 
-    def test_workflow_schedule_disabled_and_gemini4_only(self) -> None:
+    def test_workflow_schedules_and_gemini4_only(self) -> None:
         yml_path = PROJECT_ROOT / ".github" / "workflows" / "cc_sync.yml"
         content = yml_path.read_text(encoding="utf-8")
         active_lines = [line.strip() for line in content.splitlines() if line.strip() and not line.strip().startswith("#")]
         joined = "\n".join(active_lines)
         self.assertIn("workflow_dispatch:", active_lines)
+        self.assertIn("schedule:", active_lines)
+        self.assertIn("'45 9 * * *'", joined)
+        self.assertIn("'15 6 * * *'", joined)
         self.assertIn("gemini-4-helium", joined)
         self.assertNotIn("gemini-3", joined.lower())
         self.assertNotIn("flash", joined.lower())
         self.assertNotIn("gemini-helium", joined)
-        self.assertFalse(any(line.startswith("schedule:") or line.startswith("- cron:") for line in active_lines))
 
 
 if __name__ == "__main__":

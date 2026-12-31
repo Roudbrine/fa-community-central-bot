@@ -1,10 +1,9 @@
 name: Community Central FA Sync
 
 on:
-  # Schedule disabled; triggered externally via Google Apps Script using workflow_dispatch
-  # schedule:
-  #   - cron: '37 9 * * *'
-  #   - cron: '11 15 * * *'
+  schedule:
+    - cron: '45 9 * * *'   # 13:15 Asia/Tehran (main post-reset run)
+    - cron: '15 6 * * *'   # 09:45 Asia/Tehran (morning top-up before reset)
   workflow_dispatch:
     inputs:
       limit:
